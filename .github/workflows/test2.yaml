@@ -1,0 +1,85 @@
+name: Deploy (gated by label)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production   # Optional but recommended – lets you add GitHub Environment protection rules
+
+    permissions:
+      contents: read
+      deployments: write   # Needed if you want to create GitHub Deployments
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Example: build your app (customize this for your stack)
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      # ──────────────────────────────────────────────────────────────
+      # Create a GitHub Deployment (this is the "gh deploy" part)
+      # ──────────────────────────────────────────────────────────────
+      - name: Create GitHub Deployment
+        id: create-deployment
+        run: |
+          DEPLOYMENT_ID=$(gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            /repos/${{ github.repository }}/deployments \
+            -f ref="${{ github.head_ref }}" \
+            -f environment="production" \
+            -f description="Deployment triggered by label" \
+            -f auto_merge=false \
+            --jq '.id')
+          echo "deployment_id=$DEPLOYMENT_ID" >> $GITHUB_OUTPUT
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Your actual deployment command goes here
+      - name: Deploy application
+        run: |
+          echo "🚀 Deploying to production..."
+          # Replace with your real deploy command, e.g.:
+          # npx vercel deploy --prod --token ${{ secrets.VERCEL_TOKEN }}
+          # aws s3 sync ./dist s3://my-bucket --delete
+          # firebase deploy --only hosting
+          echo "Deployment completed successfully!"
+
+      # Update deployment status to success (or failure)
+      - name: Set deployment status
+        if: always()
+        run: |
+          STATUS="${{ job.status == 'success' && 'success' || 'failure' }}"
+          gh api \
+            --method POST \
+            -H "Accept: application/vnd.github+json" \
+            /repos/${{ github.repository }}/deployments/${{ steps.create-deployment.outputs.deployment_id }}/statuses \
+            -f state="$STATUS" \
+            -f description="Deployment finished with status: $STATUS" \
+            -f environment="production"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Optional: automatically remove the label after successful deploy
+      - name: Remove 'deploy' label
+        if: always()
+        uses: actions-ecosystem/action-remove-labels@v1
+        with:
+          labels: deploy
+          github_token: ${{ secrets.GITHUB_TOKEN }}
